@@ -1,0 +1,139 @@
+namespace Amalgame.Hardware.Rtc
+
+// ── Amalgame.Hardware.Rtc — real-time clock drivers ───────
+//
+// Keep wall-clock time across power cuts with a battery-backed I²C RTC.
+// The DS3231 (TCXO, ±2 ppm, on-chip temperature) and the cheaper DS1307
+// share the same register map, so both expose the same Read/Set API over
+// an Amalgame.Hal I2cBus — portable across the Raspberry Pi backend and
+// future MCU backends.
+//
+//     import Amalgame.Hardware          // I2c (Pi backend)
+//     import Amalgame.Hardware.Rtc
+//
+//     let rtc = new Ds3231(new I2c(1))
+//     // set once: 2026-06-03 14:30:00, Wednesday(3)
+//     rtc.Set(new DateTime(2026, 6, 3, 14, 30, 0, 3))
+//     // then read whenever:
+//     let now = rtc.Now()
+//     Console.WriteLine(now.ToString())          // "2026-06-03 14:30:00"
+//     Console.WriteLine(String_FromFloat(rtc.Temperature()) + " C")
+
+import Amalgame.Hal
+
+// A plain calendar date-time value (no time-zone, 24-hour). `weekday`
+// is 1..7 (user-defined origin — the chip just stores/returns it).
+public class DateTime {
+    public year:    int
+    public month:   int
+    public day:     int
+    public hour:    int
+    public minute:  int
+    public second:  int
+    public weekday: int
+
+    public DateTime(year: int, month: int, day: int, hour: int, minute: int, second: int, weekday: int) {
+        this.year = year; this.month = month; this.day = day
+        this.hour = hour; this.minute = minute; this.second = second
+        this.weekday = weekday
+    }
+
+    private string Pad2(v: int) {
+        if (v < 10) { return "0" + String_FromInt(v) }
+        return String_FromInt(v)
+    }
+
+    // ISO-ish "YYYY-MM-DD HH:MM:SS".
+    public string ToString() {
+        return String_FromInt(this.year) + "-" + this.Pad2(this.month) + "-" + this.Pad2(this.day)
+             + " " + this.Pad2(this.hour) + ":" + this.Pad2(this.minute) + ":" + this.Pad2(this.second)
+    }
+}
+
+// DS3231 — high-accuracy TCXO RTC + thermometer (I²C addr 0x68).
+public class Ds3231 {
+    private bus:  I2cBus
+    private addr: int
+
+    public Ds3231(bus: I2cBus) {
+        this.bus = bus
+        this.addr = 0x68
+    }
+
+    // Use a non-standard address (rare; the part is fixed at 0x68).
+    public Ds3231 At(addr: int) { this.addr = addr; return this }
+
+    private int FromBcd(b: int) { return (b / 16) * 10 + (b % 16) }
+    private int ToBcd(v: int)   { return (v / 10) * 16 + (v % 10) }
+
+    // Read the current time. Returns a DateTime; on a bus error the
+    // fields read back as 0.
+    public DateTime Now() {
+        let s:  int = this.FromBcd(this.bus.ReadReg(this.addr, 0x00) % 128)
+        let mi: int = this.FromBcd(this.bus.ReadReg(this.addr, 0x01))
+        let h:  int = this.FromBcd(this.bus.ReadReg(this.addr, 0x02) % 64)   // 24-hour
+        let wd: int = this.bus.ReadReg(this.addr, 0x03) % 8
+        let d:  int = this.FromBcd(this.bus.ReadReg(this.addr, 0x04))
+        let mo: int = this.FromBcd(this.bus.ReadReg(this.addr, 0x05) % 128)
+        let y:  int = this.FromBcd(this.bus.ReadReg(this.addr, 0x06)) + 2000
+        return new DateTime(y, mo, d, h, mi, s, wd)
+    }
+
+    // Set the clock from a DateTime (24-hour). Years 2000..2099.
+    public void Set(t: DateTime) {
+        let _0: bool = this.bus.WriteReg(this.addr, 0x00, this.ToBcd(t.second % 60))
+        let _1: bool = this.bus.WriteReg(this.addr, 0x01, this.ToBcd(t.minute % 60))
+        let _2: bool = this.bus.WriteReg(this.addr, 0x02, this.ToBcd(t.hour % 24))   // bit6=0 → 24h
+        let _3: bool = this.bus.WriteReg(this.addr, 0x03, t.weekday)
+        let _4: bool = this.bus.WriteReg(this.addr, 0x04, this.ToBcd(t.day))
+        let _5: bool = this.bus.WriteReg(this.addr, 0x05, this.ToBcd(t.month))
+        let _6: bool = this.bus.WriteReg(this.addr, 0x06, this.ToBcd(t.year % 100))
+    }
+
+    // On-die temperature in °C (¼-degree resolution). DS3231 only.
+    public float Temperature() {
+        var msb: int = this.bus.ReadReg(this.addr, 0x11)
+        let lsb: int = this.bus.ReadReg(this.addr, 0x12)
+        if (msb >= 128) { msb = msb - 256 }            // signed 8-bit
+        let quarters: int = lsb / 64                    // top 2 bits
+        return (msb * 1.0) + (quarters * 0.25)
+    }
+}
+
+// DS1307 — classic low-cost RTC (I²C addr 0x68). Same register map as
+// the DS3231 for time, no temperature. Bit 7 of seconds is the clock-
+// halt (CH) flag; Set clears it so the oscillator runs.
+public class Ds1307 {
+    private bus:  I2cBus
+    private addr: int
+
+    public Ds1307(bus: I2cBus) {
+        this.bus = bus
+        this.addr = 0x68
+    }
+
+    private int FromBcd(b: int) { return (b / 16) * 10 + (b % 16) }
+    private int ToBcd(v: int)   { return (v / 10) * 16 + (v % 10) }
+
+    public DateTime Now() {
+        let s:  int = this.FromBcd(this.bus.ReadReg(this.addr, 0x00) % 128)   // mask CH
+        let mi: int = this.FromBcd(this.bus.ReadReg(this.addr, 0x01))
+        let h:  int = this.FromBcd(this.bus.ReadReg(this.addr, 0x02) % 64)
+        let wd: int = this.bus.ReadReg(this.addr, 0x03) % 8
+        let d:  int = this.FromBcd(this.bus.ReadReg(this.addr, 0x04))
+        let mo: int = this.FromBcd(this.bus.ReadReg(this.addr, 0x05) % 128)
+        let y:  int = this.FromBcd(this.bus.ReadReg(this.addr, 0x06)) + 2000
+        return new DateTime(y, mo, d, h, mi, s, wd)
+    }
+
+    // Set the clock (clears CH so the oscillator starts).
+    public void Set(t: DateTime) {
+        let _0: bool = this.bus.WriteReg(this.addr, 0x00, this.ToBcd(t.second % 60))   // CH=0
+        let _1: bool = this.bus.WriteReg(this.addr, 0x01, this.ToBcd(t.minute % 60))
+        let _2: bool = this.bus.WriteReg(this.addr, 0x02, this.ToBcd(t.hour % 24))
+        let _3: bool = this.bus.WriteReg(this.addr, 0x03, t.weekday)
+        let _4: bool = this.bus.WriteReg(this.addr, 0x04, this.ToBcd(t.day))
+        let _5: bool = this.bus.WriteReg(this.addr, 0x05, this.ToBcd(t.month))
+        let _6: bool = this.bus.WriteReg(this.addr, 0x06, this.ToBcd(t.year % 100))
+    }
+}

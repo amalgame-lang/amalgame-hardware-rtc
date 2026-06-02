@@ -1,0 +1,72 @@
+// Test the RTC drivers against a fake I2cBus (register file in memory).
+
+namespace Tests
+
+import Amalgame.Hal
+import Amalgame.Hardware.Rtc
+
+// A fake I²C device with 32 byte-registers — write/read round-trip,
+// so a Set() then Now() must return the same wall-clock time.
+public class FakeRtcBus implements I2cBus {
+    private regs: List<int>
+    public FakeRtcBus() {
+        this.regs = new List<int>()
+        var i: int = 0
+        while (i < 32) { this.regs.Add(0); i = i + 1 }
+        // Seed temperature regs (0x11/0x12) → 21.25 °C: msb=21, lsb=0x40.
+        this.regs.Set(0x11, 21)
+        this.regs.Set(0x12, 64)
+    }
+    public bool WriteByte(addr: int, value: int) { return true }
+    public int  ReadByte(addr: int) { return 0 }
+    public bool WriteReg(addr: int, reg: int, value: int) {
+        if (reg >= 0 && reg < 32) { this.regs.Set(reg, value) }
+        return true
+    }
+    public int ReadReg(addr: int, reg: int) {
+        if (reg >= 0 && reg < 32) { return this.regs.Get(reg) }
+        return 0
+    }
+    public bool WriteBytes(addr: int, bytes: List<int>) { return true }
+    public List<int> ReadBytes(addr: int, count: int) { let l: List<int> = new List<int>(); return l }
+}
+
+public class Program {
+    public static void Main(string[] args) {
+        var fail: int = 0
+        let bus: FakeRtcBus = new FakeRtcBus()
+        let rtc: Ds3231 = new Ds3231(bus)
+
+        rtc.Set(new DateTime(2026, 6, 3, 14, 30, 45, 3))
+        let now: DateTime = rtc.Now()
+
+        if (now.year == 2026 && now.month == 6 && now.day == 3) {
+            Console.WriteLine("[PASS] ds3231 date round-trip (" + now.ToString() + ")")
+        } else { Console.WriteLine("[FAIL] ds3231 date " + now.ToString()); fail = fail + 1 }
+
+        if (now.hour == 14 && now.minute == 30 && now.second == 45) {
+            Console.WriteLine("[PASS] ds3231 time round-trip")
+        } else { Console.WriteLine("[FAIL] ds3231 time " + now.ToString()); fail = fail + 1 }
+
+        if (now.ToString() == "2026-06-03 14:30:45") {
+            Console.WriteLine("[PASS] ds3231 ToString format")
+        } else { Console.WriteLine("[FAIL] ds3231 fmt " + now.ToString()); fail = fail + 1 }
+
+        // Temperature seeded to 21.25 °C.
+        let t: float = rtc.Temperature()
+        if (t > 21.2 && t < 21.3) {
+            Console.WriteLine("[PASS] ds3231 temperature 21.25C")
+        } else { Console.WriteLine("[FAIL] ds3231 temp " + String_FromFloat(t)); fail = fail + 1 }
+
+        // DS1307 shares the layout → same round-trip.
+        let bus2: FakeRtcBus = new FakeRtcBus()
+        let rtc2: Ds1307 = new Ds1307(bus2)
+        rtc2.Set(new DateTime(2026, 12, 25, 9, 5, 0, 4))
+        let xmas: DateTime = rtc2.Now()
+        if (xmas.ToString() == "2026-12-25 09:05:00") {
+            Console.WriteLine("[PASS] ds1307 round-trip (" + xmas.ToString() + ")")
+        } else { Console.WriteLine("[FAIL] ds1307 " + xmas.ToString()); fail = fail + 1 }
+
+        if (fail == 0) { Console.WriteLine("rtc: all good") }
+    }
+}

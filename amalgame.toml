@@ -1,0 +1,27 @@
+# Package manifest — amalgame-hardware-rtc
+#
+# Battery-backed real-time clock drivers over the Amalgame.Hal I2cBus.
+# The DS3231 (TCXO + thermometer) and DS1307 share the register map, so
+# both expose the same DateTime Read/Set API. Raspberry Pi + future MCU.
+#
+#   DateTime — calendar date-time value (ToString → "YYYY-MM-DD HH:MM:SS")
+#   Ds3231   — high-accuracy RTC + on-die temperature
+#   Ds1307   — classic low-cost RTC
+
+[package]
+name              = "amalgame-hardware-rtc"
+version           = "0.1.0"
+license           = "Apache-2.0"
+description       = "Portable real-time-clock drivers (DS3231 TCXO + thermometer, DS1307) over Amalgame.Hal I2cBus — keep wall-clock time across power cuts. Raspberry Pi + future MCU backends."
+authors           = ["Bastien Mouget"]
+required-amalgame = ">=0.8.72"
+schema-version    = 1
+
+[stdlib]
+classes   = ["DateTime", "Ds3231", "Ds1307"]
+header    = "facade-stub.h"
+namespace = "Amalgame.Hardware.Rtc"
+facade    = "facade.am"
+
+[dependencies]
+amalgame-hal = ">=0.1.0"
